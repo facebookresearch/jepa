@@ -52,20 +52,28 @@ class DistributedSamplerWrapper(DistributedSampler):
         self.sampler = sampler
 
     def __iter__(self) -> Iterator[int]:
+        if hasattr(self.sampler, "set_epoch"):
+            self.sampler.set_epoch(self.epoch)
         self.dataset = DatasetFromSampler(self.sampler)
         indexes_of_indexes = super().__iter__()
         subsampler_indexes = self.dataset
-        return iter(itemgetter(*indexes_of_indexes)(subsampler_indexes))
+        return (subsampler_indexes[i] for i in indexes_of_indexes)
 
 
 class CustomWeightedRandomSampler(WeightedRandomSampler):
     """ Generalized WeightedRandomSampler to allow for more than 2^24 samples """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, seed: Optional[int] = None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.seed = seed
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = epoch
 
     def __iter__(self):
-        rand_tensor = np.random.choice(
+        rng = np.random.default_rng(self.seed + self.epoch) if self.seed is not None else np.random
+        rand_tensor = rng.choice(
             range(0, len(self.weights)),
             size=self.num_samples,
             p=self.weights.numpy() / torch.sum(self.weights).numpy(),
@@ -83,11 +91,14 @@ class DistributedWeightedSampler(DistributedSamplerWrapper):
         num_replicas: Optional[int] = None,
         rank: Optional[int] = None,
         shuffle: bool = True,
+        seed: int = 0,
     ):
         weighted_sampler = CustomWeightedRandomSampler(
             weights=weights,
             num_samples=len(weights),
-            replacement=False)
+            replacement=False,
+            seed=seed,
+        )
 
         super(DistributedWeightedSampler, self).__init__(
             sampler=weighted_sampler,
@@ -95,3 +106,4 @@ class DistributedWeightedSampler(DistributedSamplerWrapper):
             rank=rank,
             shuffle=shuffle,
         )
+        self.seed = seed
